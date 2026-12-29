@@ -1,4 +1,6 @@
-# HUD Plus on a 6WB HUD
+# HUD Plus for 6WB + NBTEVO
+
+The [NBTEVO-CARPLAYHUD reference build](https://github.com/JasonPanJ/NBTEVO-CARPLAYHUD) is based on upstream [nbtevo-carplay-advanced **2.0.0-rc.1**](https://github.com/st1ng/nbtevo-carplay-advanced/tree/v2.0.0-rc.1). This hardware target requires a 6WB cluster, an NBT Evo head unit and a factory windshield HUD. [Field notes and firmware versions](https://github.com/JasonPanJ/NBTEVO-CARPLAYHUD/blob/main/docs/VALIDATION.md) describe one 2019 F36. Other configurations remain unverified.
 
 This process addon example uses the existing CarPlay Advanced addon ABI and clusterhud client. It shows gear, drive mode and RPM while guidance is idle. It sends a 192 × 96 picture through the extended HUD MAP area, never directly to MOST. Turn guidance stays on the native drawing path. An earlier attempt at bitmap **navigation** repeatedly overlapped other HUD content in one F36 and is excluded.
 
@@ -22,8 +24,8 @@ On Windows use `python` and pass the path to LLVM-MinGW's host gcc wrapper with 
 
 ## Integration boundary
 
-This directory is intentionally outside the normal addon build. It ships no plugin binary and changes no defaults. The stock host does not publish the F36 telemetry record. Without that record the worker waits. Copying this example into a stock installation will not enable the display.
+This directory is intentionally outside the normal addon build. It ships no plugin binary and changes no defaults. The stock host does not publish the required telemetry record. Without that record the worker waits. Copying this example into a stock installation will not enable the display.
 
-The F36 host publishes a timestamped `RevData` record about every 100 ms. It includes gear, RPM, drive mode and factory navigation status. The host also observes the idle handoff file and exposes menu settings 3 (enable), 4 (compact) and 5 (digital). A fresh record and compatible 6WB service are required. The tests inject these dependencies through the process addon interface. The separate [reference implementation](https://github.com/JasonPanJ/nbtevo-f36-hud/tree/F36.7-H5-native) includes the host changes against RC1, clusterhud-side handling, paired test packages and field notes. The native guidance and factory warning interaction remains an open vehicle test.
+The reference host publishes a timestamped `RevData` record about every 100 ms. It includes gear, RPM, drive mode and factory navigation status. The host also observes the idle handoff file and exposes menu settings 3 (enable), 4 (compact) and 5 (digital). A fresh record and compatible 6WB service are required. The tests inject these dependencies through the process addon interface. The separate [reference implementation](https://github.com/JasonPanJ/NBTEVO-CARPLAYHUD/tree/main) includes the host changes against RC1, clusterhud-side handling, paired test packages and field notes. The native guidance and factory warning interaction remains an open vehicle test.
 
-Based on [HUD Plus](https://github.com/LeongKY/HUD-Plus) and the F36.7-H5 native configuration. The HUD Plus renderer assets and library sources are external dependencies covered by their respective licenses.
+Based on [HUD Plus](https://github.com/LeongKY/HUD-Plus) and the H5 Native configuration. The HUD Plus renderer assets and library sources are external dependencies covered by their respective licenses.
