@@ -80,30 +80,60 @@ static const char *mode(int m) {
     }
 }
 static u32 pixels[M1_W*M1_H];
-static int picture(const struct cpa_chs *api, chs_t *c, const struct RevData *v, int layout, int night) {
-    m1_draw(pixels, layout==LAYOUT_COMPACT ? 0 : v->rpm, gear(v->gear), mode(v->mode), layout, night);
+static int picture(const struct cpa_chs *api, chs_t *c, const struct RevData *v, int layout, int night, int show_mode) {
+    m1_draw_visible(pixels, layout==LAYOUT_COMPACT ? 0 : v->rpm, gear(v->gear), mode(v->mode), layout, night, show_mode);
     struct chs_bitmap b = {0};
     b.x = M1_X; b.y = M1_Y; b.w = M1_W; b.h = M1_H;
     b.flags = CHS_BMP_EXTENDED; b.format = CHS_PIX_ARGB8888; b.pixels = pixels;
     return api->bitmap(c, HUD, MAP, &b);
 }
 enum { WAIT, ROUTE, TESTER, OFF, OEM, OTHER, BOX, QUIET, HANDOFF, READY, FAIL, NO_RPM, NO_SERVICE, HOLDING };
-enum { NO_HOLD, ENTERING, HELD, LEAVING, CONFIRM_FREE };
+enum { NO_HOLD, ENTERING, HELD, WAIT_END_EVENT, LEAVING, CONFIRM_FREE };
+enum { END_EVENT_MS=200, FREE_POLL_MS=50, FREE_POLLS=3 };
+enum { MODE_NOTICE_MS=15000, SNAPSHOT_MS=500 };
 static const char *const messages[] = {
     "rev: waiting for telemetry", "rev: CarPlay navigation", "rev: tester",
     "rev: HUD off", "rev: factory priority", "rev: other owner",
     "rev: waiting for 6WB extended HUD", "rev: quiet interval", "rev: waiting for map release",
     "rev: idle display", "rev: service refusal", "rev: waiting for fresh RPM", "rev: service unavailable"
 };
+/* The notice follows observed telemetry, independently of accepted frames.
+ * A yield or busy return can consume some or all of its 15 seconds. */
+struct mode_notice {
+    uint64_t seen, until;
+    unsigned sample;
+    int tracking, value;
+};
+static void update_mode(struct mode_notice *n, struct RevData *v, uint64_t now) {
+    int continuous=n->tracking && now-n->seen<=SNAPSHOT_MS;
+    if (continuous && (int32_t)(v->at-n->sample)<=0) {
+        v->mode=n->value;  // Ignore duplicate and out-of-order reports.
+        return;
+    }
+    // Both profile IDs 2 and 9 mean COMFORT+. A missing profile or a
+    // telemetry gap makes the next valid reading a new baseline.
+    int current=v->mode==9 ? 2 : *mode(v->mode) ? v->mode : 0;
+    if (!continuous || v->at-n->sample>SNAPSHOT_MS || !n->value || !current) n->until=0;
+    else if (current!=n->value) n->until=now+MODE_NOTICE_MS;
+    n->seen=now;
+    n->sample=v->at;
+    n->tracking=1;
+    n->value=v->mode=current;
+}
+static int show_notice(const struct mode_notice *n, uint64_t now, int layout) {
+    return layout!=LAYOUT_DIGITAL && now<n->until;
+}
 struct state {
     uint64_t until, last, beat;
-    int claimed, signal, log, sent, rpm, gear, mode, layout, night;
+    struct mode_notice notice;
+    int claimed, signal, log, sent, rpm, gear, mode, layout, night, mode_shown;
     // CAPS_CHANGED may arrive before the refreshed caps and probe replies.
     uint64_t checked_at;
     unsigned generation;
     int raw_night, checking, expected;
     int owned, phase;
     uint64_t hold_start, edge;
+    unsigned free_checks, first_sample;
     struct chs_display_caps display;
     struct chs_bitmap_info box;
 };
@@ -128,22 +158,30 @@ static int factory_caps(struct state *s, uint64_t now, const struct chs_caps *ca
     const struct chs_display_caps *d=&caps->display[HUD];
     if (caps->night!=s->raw_night || now-s->hold_start>=60000) return QUIET;
     if ((s->phase==ENTERING || s->phase==LEAVING) && now-s->edge>=500) return QUIET;
+    if (s->phase==WAIT_END_EVENT && now-s->edge>=END_EVENT_MS) return QUIET;
     if (s->phase==ENTERING && caps->generation==s->generation && !d->factory) return HOLDING;
     if (d->factory) {
-        if (s->phase==CONFIRM_FREE || caps->generation!=s->generation+1u) return QUIET;
+        if (s->phase==CONFIRM_FREE || s->phase==WAIT_END_EVENT || caps->generation!=s->generation+1u) return QUIET;
         if (s->phase==ENTERING) s->phase=HELD;
         return HOLDING;
     }
-    if ((s->phase!=LEAVING && s->phase!=CONFIRM_FREE) || caps->generation!=s->generation+2u)
-        return QUIET;
+    if (caps->generation!=s->generation+2u) return QUIET;
     for (int i=0;i<CHS_AREAS;i++)
         if (d->area[i].owner[0] || d->area[i].owner_level!=255 || d->area[i].overlays)
             return OTHER;
+    // chs_caps() also drains the socket. If it sees the release before
+    // poll delivers its event, keep yielding briefly. This snapshot alone
+    // cannot start the confirmation window or authorise a claim.
+    if (s->phase==HELD && now-s->hold_start>=8000) {
+        s->phase=WAIT_END_EVENT;
+        s->edge=now;
+    }
+    if (s->phase!=WAIT_END_EVENT && s->phase!=LEAVING && s->phase!=CONFIRM_FREE) return QUIET;
     return READY;
 }
 // The transmit time estimate changes with each completed image. The owner
 // also changes after a successful initial claim. Compare all other HUD fields.
-static int check_display(struct state *s, uint64_t now, struct chs_caps *caps, struct chs_bitmap_info *box) {
+static int check_display(struct state *s, uint64_t now, unsigned sample, struct chs_caps *caps, struct chs_bitmap_info *box) {
     struct chs_display_caps *d=&caps->display[HUD];
     struct chs_area_caps *map=&d->area[MAP];
     int mine=same(map->owner,APP);
@@ -153,14 +191,20 @@ static int check_display(struct state *s, uint64_t now, struct chs_caps *caps, s
     if (s->phase) {
         if (!equal_bytes(&s->display,d,sizeof *d) || !equal_bytes(&s->box,box,sizeof *box))
             return QUIET;
+        if (s->phase==WAIT_END_EVENT) return HOLDING;
         if (s->phase==LEAVING) {
             s->phase=CONFIRM_FREE;
             s->edge=now;
+            s->first_sample=sample;
+            s->free_checks=0;
+            return HOLDING;
         }
-        // A probe reply has no generation. Check both copies for three
-        // further 100 ms ticks before allowing a fresh frame.
-        if (now-s->edge<300) return HOLDING;
+        // Probe results are cached and have no generation. Keep checking
+        // both snapshots on three more polls, plus require a new telemetry
+        // publication even when the original reading is still <200 ms old.
         if (now-s->edge>=500) return QUIET;
+        if (++s->free_checks<FREE_POLLS || now-s->edge<FREE_POLLS*FREE_POLL_MS ||
+            (int32_t)(sample-s->first_sample)<=0) return HOLDING;
     }
     if (s->checking) {
         // Never send against the old cached generation. One more poll also
@@ -184,10 +228,11 @@ static int evaluate(const struct cpa_host *h, chs_t *c, struct state *s, uint64_
     if (testing(now)) return TESTER;
     if (disabled()) return OFF;
     if (fetch(REV_DATA, v, sizeof *v) != sizeof *v || v->magic != REV_MAGIC ||
-        (v->at ^ v->end) != REV_MAGIC || !revFresh((unsigned)now,v->at,500)) return WAIT;
+        (v->at ^ v->end) != REV_MAGIC || !revFresh((unsigned)now,v->at,SNAPSHOT_MS)) return WAIT;
+    update_mode(&s->notice,v,now);
     if (v->nav > 0) return OEM;
     if (layout!=LAYOUT_COMPACT && (v->rpm < 300 || v->rpm > 8000)) return NO_RPM;
-    if (layout==LAYOUT_COMPACT && gear(v->gear)=='-' && !*mode(v->mode)) return WAIT;
+    if (layout==LAYOUT_COMPACT && gear(v->gear)=='-' && !show_notice(&s->notice,now,layout)) return WAIT;
     struct chs_caps caps;
     struct chs_bitmap_info box;
     const struct cpa_chs *a = h->chs;
@@ -209,7 +254,7 @@ static int evaluate(const struct cpa_host *h, chs_t *c, struct state *s, uint64_
     if (d->area[CHS_AREA_GUIDANCE].owner[0] || d->area[CHS_AREA_SIDE].owner[0]) return OTHER;
     if (*owner && !same(owner,APP) && !same(owner,"carplay-video")) return OTHER;
     if (now < s->until && !s->phase) return QUIET;
-    return same(owner,"carplay-video") ? HANDOFF : check_display(s,now,&caps,&box);
+    return same(owner,"carplay-video") ? HANDOFF : check_display(s,now,v->at,&caps,&box);
 }
 static void drop(const struct cpa_chs *a, chs_t *c, struct state *s, uint64_t now, int keep) {
     if (s->claimed) a->release(c,HUD,MAP);
@@ -277,7 +322,7 @@ static void report(const struct cpa_host *h, struct timing *t, uint64_t now) {
     *field(p," age ",t->age)=0;
     h->log(line);
     if (t->fresh || t->adjusted) {
-        p=field(line,"rev: H5 polling at ",(unsigned)now);
+        p=field(line,"rev: H6.6 polling at ",(unsigned)now);
         p=field(p," fresh ",t->fresh);
         p=field(p," ageSum ",t->age_sum);
         *field(p," adjusted ",t->adjusted)=0;
@@ -325,7 +370,7 @@ static int run(const struct cpa_host *h) {
     const struct cpa_chs *a = h->chs;
     chs_t *c = a->open(APP,CHS_ABI);
     if (!c) return 1;
-    h->log("rev: F36.7-H5 live HUD");
+    h->log("rev: F36.7-H6.6 live HUD");
     struct state s = {0};
     struct timing stats={0};
     stats.report=h->now_ms();
@@ -348,7 +393,8 @@ static int run(const struct cpa_host *h) {
                 break;
             }
             if (ev.type == CHS_EV_REFUSED) rejected=1;
-            if (s.phase==HELD && ev.type==CHS_EV_CAPS_CHANGED && !ev.display && !ev.area &&
+            if ((s.phase==HELD || (s.phase==WAIT_END_EVENT && now-s.edge<END_EVENT_MS)) &&
+                ev.type==CHS_EV_CAPS_CHANGED && !ev.display && !ev.area &&
                 ev.detail==((s.generation+2u)&255u) && now-s.hold_start>=8000 && now-s.hold_start<60000) {
                 // Bound the shortcut to a sustained hold, outside the
                 // opening burst and before the paired-warning timeout.
@@ -409,15 +455,16 @@ static int run(const struct cpa_host *h) {
             else why=FAIL;
         }
         int changed=0;
+        int show_mode=show_notice(&s.notice,now,layout);
         if (why==READY) {
             changed=s.sent && (layout!=s.layout || night!=s.night || v.gear!=s.gear || v.mode!=s.mode ||
-                rpm_changed(layout,gear(v.gear),v.rpm,s.rpm));
+                show_mode!=s.mode_shown || rpm_changed(layout,gear(v.gear),v.rpm,s.rpm));
             observe(&stats,&v,now,changed);
         } else stats.valid=stats.waiting=0;
         // At most once per poll. A busy service gets the newest reading on
         // the next poll, never an old picture queued for retry by this addon.
         if (why==READY && !s.checking && (!s.sent || changed || now-s.last>=3000)) {
-            int r=picture(a,c,&v,layout,night);
+            int r=picture(a,c,&v,layout,night,show_mode);
             if (r==CHS_OK) {
                 stats.sent++;
                 stats.waiting=0;
@@ -430,12 +477,14 @@ static int run(const struct cpa_host *h) {
                 if (!s.sent || s.night!=night || s.mode!=v.mode)
                     h->log(theme_for(mode(v.mode),night)->tag);
                 s.sent=1; s.last=now; s.layout=layout; s.night=night;
-                s.gear=v.gear; s.mode=v.mode; s.rpm=v.rpm;
+                s.gear=v.gear; s.mode=v.mode; s.rpm=v.rpm; s.mode_shown=show_mode;
             } else if (r==CHS_E_BUSY) stats.busy++;
             else if (r==CHS_E_PENDING) stats.pending++;
             else why=FAIL;
         }
-        unsigned delay=100;
+        // Only accelerate the bounded release checks. Do not poll faster
+        // during the factory warning, or change the normal render cadence.
+        unsigned delay=(s.phase==WAIT_END_EVENT || s.phase==LEAVING || s.phase==CONFIRM_FREE) ? FREE_POLL_MS : 100;
         if (why==READY && s.owned && s.sent && !s.phase && !s.checking && !checking && !stats.waiting)
             delay=sample_delay(&stats,(unsigned)now,(unsigned)h->now_ms(),v.at);
         else stats.sampled=0;
@@ -471,6 +520,6 @@ static int run(const struct cpa_host *h) {
     return 0;
 }
 __attribute__((visibility("default"))) const struct cpa_addon *cpa_addon_entry(void) {
-    static const struct cpa_addon addon = {CPA_ADDON_ABI, APP, "1.0.9-f36.7-h5", run, 0};
+    static const struct cpa_addon addon = {CPA_ADDON_ABI, APP, "1.0.9-f36.7-h6.6", run, 0};
     return &addon;
 }

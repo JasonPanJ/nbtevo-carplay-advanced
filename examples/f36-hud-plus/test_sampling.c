@@ -39,7 +39,7 @@ static int32_t setting(uint32_t k,int32_t fallback) { return k==3; }
 static void logger(const char *msg) {
     unsigned at,reads,total,fast;
     int end=0;
-    if (sscanf(msg,"rev: H5 polling at %u fresh %u ageSum %u adjusted %u%n",
+    if (sscanf(msg,"rev: H6.6 polling at %u fresh %u ageSum %u adjusted %u%n",
                &at,&reads,&total,&fast,&end)==4) {
         assert(end && !msg[end] && at==(unsigned)now());
         age_total+=total;
@@ -107,7 +107,7 @@ static int bitmap(chs_t *c,uint8_t d,uint8_t a,const struct chs_bitmap *b) {
            (trial==FREEZE && published<=5000 && clock_ms<5100));
     assert(published==latest() && clock_ms-published<=500);
     static u32 expected[M1_W*M1_H];
-    m1_draw(expected,1800,gear(5+(int)((published/period)%4)),"COMFORT",LAYOUT_FULL,0);
+    m1_draw_visible(expected,1800,gear(5+(int)((published/period)%4)),"COMFORT",LAYOUT_FULL,0,0);
     assert(!memcmp(b->pixels,expected,sizeof expected));
     frames++;
     if (clock_ms<5000) ++before;

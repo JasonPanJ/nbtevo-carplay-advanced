@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 
@@ -20,7 +21,10 @@ def main():
     includes += [chs / "src" / name for name in ("proto", "backend", "render", "profile")]
     flags = ["-std=gnu99", "-DCHS_HOST", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
     with tempfile.TemporaryDirectory() as temp:
-        (Path(temp) / "out").mkdir()
+        out = Path(temp) / "out"
+        out.mkdir()
+        subprocess.run([sys.executable, example / "m_geometry.py", out / "m_geometry.h"], check=True)
+        includes.insert(0, Path(temp))
         for case in ("rev_host", "test_sampling", "test_resume", "test_live", "test_m1"):
             inputs = [example / (case + ".c"), render / "util.c"]
             if case == "test_m1":

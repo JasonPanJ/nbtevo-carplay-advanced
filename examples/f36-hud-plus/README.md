@@ -1,8 +1,12 @@
 # HUD Plus for 6WB + NBTEVO
 
-The [NBTEVO-CARPLAYHUD reference build](https://github.com/JasonPanJ/NBTEVO-CARPLAYHUD) is based on upstream [nbtevo-carplay-advanced **2.0.0-rc.1**](https://github.com/st1ng/nbtevo-carplay-advanced/tree/v2.0.0-rc.1). This hardware target requires a 6WB cluster, an NBT Evo head unit and a factory windshield HUD. [Field notes and firmware versions](https://github.com/JasonPanJ/NBTEVO-CARPLAYHUD/blob/main/docs/VALIDATION.md) describe one 2019 F36. Other configurations remain unverified.
+This optional process addon draws a 192 × 96 tachometer on the extended HUD MAP area while guidance is idle. It uses the existing CarPlay Advanced addon ABI and clusterhud client. The service owns all MOST output. Turn guidance stays on the native drawing path.
 
-This process addon example uses the existing CarPlay Advanced addon ABI and clusterhud client. It shows gear, drive mode and RPM while guidance is idle. It sends a 192 × 96 picture through the extended HUD MAP area, never directly to MOST. Turn guidance stays on the native drawing path. An earlier attempt at bitmap **navigation** repeatedly overlapped other HUD content in one F36 and is excluded.
+The worker and renderer match [NBTEVO-CARPLAYHUD H6.6](https://github.com/JasonPanJ/NBTEVO-CARPLAYHUD/tree/H6.6), based on [CarPlay Advanced 2.0.0-rc.1](https://github.com/st1ng/nbtevo-carplay-advanced/tree/v2.0.0-rc.1). The example lives outside the default build and requires a host telemetry producer. The stock host leaves the worker waiting for data.
+
+![Full, compact and digital HUD Plus layouts in day and amber palettes](https://raw.githubusercontent.com/JasonPanJ/NBTEVO-CARPLAYHUD/H6.6/docs/hud-plus.png)
+
+Offline render of all three layouts, with the driving mode label hidden.
 
 ## Try it on a host
 
@@ -15,19 +19,17 @@ python3 examples/f36-hud-plus/check.py --cc clang \
   --clusterhud ../clusterhud-service --hud-plus ../HUD-Plus
 ```
 
-On Windows use `python` and pass the path to LLVM-MinGW's host gcc wrapper with `--cc`. Test binaries and rendered frames stay in a temporary directory.
+On Windows use `python` and pass the path to LLVM-MinGW's host gcc wrapper with `--cc`. The script generates `out/m_geometry.h` in a temporary directory alongside the test binaries and rendered frames.
 
-- `rev.c` reads the newest sample, checks family and picture geometry, defers to navigation, video and factory owners, and retries with fresh data after busy replies. A short polling adjustment follows the producer clock while active.
-- `m1.h` draws the full tachometer, compact gear view or digital RPM view. Normal night and SPORT/SPORT+ share deep amber. ECO and shift indicators retain their own colors.
+- `rev.c` yields to navigation, video and factory output. If the service reports a free display before the matching release event arrives, the worker waits up to 200 ms for that event. The fast recovery path checks three further polls at 50 ms intervals and requires a newer sample before reclaiming the display.
+- `m1.h` draws a full tachometer, compact gear view or digital RPM view. The first two show the drive mode for 15 seconds after a change. The initial reading is silent. `m_geometry.py` precomputes 8 × 8 pixel coverage for the curved scale and `m_smooth.h` renders it with integer arithmetic.
 - `test_sampling.c` compares 100 polling phases at two producer intervals and tests wraparound. A shorter sample age only measures time to read the data. It gives no optical latency guarantee.
-- `rev_host.c`, `test_resume.c`, `test_live.c` and `test_m1.c` exercise service loss, factory takeover, stale data, layout changes, color and 6WB encoding.
+- `rev_host.c`, `test_resume.c`, `test_live.c` and `test_m1.c` cover service loss, 55 factory handoff trials, stale data, mode expiry, 46,200 adjacent RPM changes and 5,279 encoded 6WB frames.
 
 ## Integration boundary
 
-This directory is intentionally outside the normal addon build. It ships no plugin binary and changes no defaults. The stock host does not publish the required telemetry record. Without that record the worker waits. Copying this example into a stock installation will not enable the display.
+The [reference host](https://github.com/JasonPanJ/NBTEVO-CARPLAYHUD/blob/H6.6/integration/rc1-host.patch) publishes a timestamped `RevData` record about every 100 ms with gear, RPM, drive mode and factory navigation status. It observes the idle handoff file and exposes settings 3 (enable), 4 (compact) and 5 (digital). The tests simulate these inputs.
 
-The reference host publishes a timestamped `RevData` record about every 100 ms. It includes gear, RPM, drive mode and factory navigation status. The host also observes the idle handoff file and exposes menu settings 3 (enable), 4 (compact) and 5 (digital). A fresh record and compatible 6WB service are required. The tests inject these dependencies through the process addon interface. The separate [reference implementation](https://github.com/JasonPanJ/NBTEVO-CARPLAYHUD/tree/main) includes the host changes against RC1, clusterhud-side handling, an upgrade from the original RC1 HUD-only installation and [field measurements](https://github.com/JasonPanJ/NBTEVO-CARPLAYHUD/blob/H5/docs/VALIDATION.md).
+The [RC1 comparison and integration patches](https://github.com/JasonPanJ/NBTEVO-CARPLAYHUD/blob/H6.6/docs/RC1-COMPARISON.md) include a [service patch for v0.5.21](https://github.com/JasonPanJ/NBTEVO-CARPLAYHUD/blob/H6.6/integration/clusterhud-0.5.21-H6.6.patch) with regression tests. The separate [H6.6 service](https://github.com/JasonPanJ/NBTEVO-CARPLAYHUD/tree/H6.6/f36.7-h6-clusterhud) clears the previously used bitmap planes on a normal exit, combines distance and street in one field and guards any removal during a factory warning. These changes are outside this example. Copying the worker into a stock installation cannot reproduce the integrated behavior.
 
-During two likely factory warnings the reference service paused new guidance draws. Text acknowledgements arrived 2.76 and 3.12 seconds after release. Earlier pixels may still be visible during a warning. The transport trace alone cannot establish optical clearance or the visible gear and RPM latency.
-
-Based on [HUD Plus](https://github.com/LeongKY/HUD-Plus) and the H5 native-arrow configuration. The HUD Plus renderer assets and library sources are external dependencies covered by their respective licenses.
+In the [integrated H6.6 field test](https://github.com/JasonPanJ/NBTEVO-CARPLAYHUD/blob/H6.6/docs/VALIDATION.md) on one 2019 F36 with 6WB, NBT Evo and a factory windshield HUD, the driver reported no tachometer remnants during guidance and no remaining distance during warnings. Both HUD Plus warnings appeared without overlap, including one where the service skipped removal after a conflict. Service acknowledgements alone cannot establish what appeared on the windshield. Other configurations remain unverified.

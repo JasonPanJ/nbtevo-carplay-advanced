@@ -59,45 +59,7 @@ static void letter(u32 *p, const struct mhglyph *g, int x, int y, int w, int h, 
 static int m1_stage(int rpm) {
     return (rpm>=4000)+(rpm>=5000)+(rpm>=6000)+(rpm>=6800);
 }
-static void lamps(u32 *p, int stage) {
-    for (int k=0;k<3 && k<stage;++k) {
-        for (int y=0;y<7;++y) for (int x=0;x<12;++x) {
-            int col=43+k*15+x+(6-y)/2;
-            put(p,col,y+4,AMBER);
-            put(p,200-col,y+4,AMBER);
-        }
-    }
-    if (stage==4) for (int y=4;y<11;++y)
-        for (int x=90;x<=110;++x) put(p,x,y,RED);
-}
-static int band_tip(int rpm) {
-    return rpm<=2000 ? 10+rpm*30/2000 : 40+(rpm-2000)*116/6000;
-}
-static void band(u32 *p,int rpm,const struct hud_theme *theme) {
-    const int start=10, elbow=40, end=156;
-    const u32 edge=theme->edge, label=theme->tick;
-    int fill=band_tip(rpm);
-    for (int x=start;x<=end;++x) {
-        int slope=x<elbow ? elbow-x : 0;
-        int top=16+slope, bottom=25+slope;
-        int hot=x>=145, warn=x>=133;
-        u32 lit=hot ? RED : warn ? AMBER : theme->ink;
-        for (int y=top;y<=bottom;++y) {
-            u32 color=x<=fill ? lit : BLACK;
-            if (x>fill && (y==top || y==bottom || x==end))
-                color=warn ? lit : edge;
-            if (warn && y>=bottom-2) color=lit;
-            if (x==fill || x+1==fill) color=WHITE;
-            put(p,x,y,color);
-        }
-    }
-    for (int k=0;k<5;++k) {
-        int x=k==0 ? 14 : 40+(k-1)*38+(k==4 ? 2 : 0);
-        if (k) for (int dx=-1;dx<=0;++dx)
-            for (int y=14;y<=28;++y) put(p,x+dx,y,k==4 ? RED : label);
-        letter(p,GLYPH(mh_lab,'0'+2*k),x-4+(k==1 ? 2 : 0),k ? 31 : 59,9,12,label);
-    }
-}
+#include "m_smooth.h"
 /* Open counters at projection size. Each bit is a 2 by 2 pixel block. */
 static void mode_text(u32 *p,const char *mode,u32 color) {
     static const char letters[]="SPORT+CMFE";
@@ -156,7 +118,7 @@ static void digital(u32 *p,int rpm,char gear,const struct hud_theme *theme) {
         value=tens;
     }
 }
-static void m1_draw(u32 *p,int rpm,char gear,const char *mode,int layout,int night) {
+static void m1_draw_visible(u32 *p,int rpm,char gear,const char *mode,int layout,int night,int show_mode) {
     /* Same footprint on both hidden surfaces, even on a change of mode.
      * Explicit black overwrites prior ink. Keep the speed corner clear.
      * Do not issue a separate clear, hide, or any OEM drawing command. */
@@ -170,14 +132,21 @@ static void m1_draw(u32 *p,int rpm,char gear,const char *mode,int layout,int nig
             digital(p,rpm,gear,theme);
             return;
         }
-        band(p,rpm,theme);
+        band(p,rpm,theme,night);
         if (forward_gear(gear)) lamps(p,m1_stage(rpm));
     }
     if (gear!='-' && gear) {
         int w=gear=='1' ? 15 : 24;
-        letter(p,GLYPH(mh_big,gear),49-w/2,46,w,32,theme->ink);
+        m_gear(p,GLYPH(mh_big,gear),w,theme->ink);
     }
-    if (mode && *mode) {
+    if (show_mode && mode && *mode) {
         mode_text(p,mode,theme->ink);
     }
 }
+
+#ifdef CHS_HOST
+/* Host fixtures can explicitly request the transient caption. */
+static inline void m1_draw(u32 *p,int rpm,char gear,const char *mode,int layout,int night) {
+    m1_draw_visible(p,rpm,gear,mode,layout,night,1);
+}
+#endif

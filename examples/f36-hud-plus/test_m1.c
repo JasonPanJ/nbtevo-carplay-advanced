@@ -25,14 +25,18 @@ static void check_themes(void) {
         for (int y=46;y<78;y++) for (int x=37;x<164;x++) {
             u32 rgb=displayed(pix[y*M1_W+x]);
             if (!rgb) continue;
-            assert(rgb==gear_color[i]);
-            if (x<61) ++gear_pixels; else ++mode_pixels;
+            if (x<61) {
+                /* Edge intensities stay within the current palette. */
+                for (int shift=0;shift<24;shift+=8)
+                    assert(((rgb>>shift)&255)<=((gear_color[i]>>shift)&255));
+                if (rgb==gear_color[i]) ++gear_pixels;
+            } else {assert(rgb==gear_color[i]); ++mode_pixels;}
         }
         assert(gear_pixels>100 && mode_pixels>100);
-        if (!compact) assert(displayed(pix[18*M1_W+52])==gear_color[i]);
+        if (!compact) assert(displayed(pix[25*M1_W+61])==gear_color[i]);
         m1_draw(fresh,6900,'4',modes[day[i]],0,i>=4);
         assert(fresh[6*M1_W+100]==RED && fresh[6*M1_W+50]==AMBER);
-        assert(fresh[25*M1_W+153]==RED && fresh[25*M1_W+137]==AMBER);
+        assert(fresh[21*M1_W+168]==RED && fresh[21*M1_W+158]==AMBER);
         for (int j=i+1;j<8;j++) {
             m1_draw(fresh,3200,'4',modes[day[j]],compact,j>=4);
             int changed=0,bars=0;
@@ -40,7 +44,7 @@ static void check_themes(void) {
                 int k=y*M1_W+x;
                 if (displayed(pix[k])==displayed(fresh[k])) continue;
                 if (x>=37 && x<61 && y>=46) ++changed;
-                if (x>=42 && x<59 && y>=16 && y<26) ++bars;
+                if (x>=36 && x<74 && y>=16 && y<32) ++bars;
             }
             if (gear_color[i]==gear_color[j]) {
                 assert(!changed && !bars);
@@ -116,46 +120,66 @@ static void check(void) {
             if (encoded[pos]) surface[i]=v;
             if (!(ctl&128) || j==run-1) pos+=4;
             assert(surface[i]==v);
-            if (y>=78 || x>163) assert(!(v&0xffffff));
+            /* x is one past the decoded pixel. Only the longer M rail
+             * and its last scale label extend beyond the previous 163 columns. */
+            int m_edge=(y>=16 && y<28 && x<=178) || (y>=31 && y<41 && x<=182);
+            if (y>=78 || (x>163 && !m_edge)) assert(!(v&0xffffff));
             if (y>=78 && x<=16) assert(!v);
         }
     }
     assert(bytes>=pos && bytes-pos<8);
 }
-static void sample(const char *file,int rpm,char g,int mode,int mini,int night) {
-    m1_draw(pix,rpm,g,modes[mode],mini,night);
+static void sample(const char *file,int rpm,char g,int mode,int mini,int night,int caption) {
+    m1_draw_visible(pix,rpm,g,modes[mode],mini,night,caption);
     check();
     FILE *f=fopen(file,"wb");
     assert(f && fwrite(pix,sizeof pix,1,f)==1);
     fclose(f);
 }
+static void check_hide(void) {
+    for (int m=1;m<COUNT_OF(modes);m++) for (int night=0;night<2;night++)
+        for(int layout=0;layout<3;layout++) {
+            m1_draw_visible(fresh,3200,'4',modes[m],layout,night,1);
+            m1_draw_visible(pix,3200,'4',modes[m],layout,night,0);
+            int changed=0;
+            for(int i=0;i<N;i++) if(fresh[i]!=pix[i]) {
+                assert(i%M1_W>=69 && i%M1_W<=162 && i/M1_W>=62 && i/M1_W<=75);
+                assert(pix[i]==BLACK);
+                changed++;
+            }
+            assert(layout==LAYOUT_DIGITAL ? changed==0 : changed>100);
+        }
+    puts("PASS timed mode label affects only the intended text region in both palettes");
+}
 int main(void) {
     check_themes();
     check_digital();
+    check_hide();
+    assert(band_tip(7399)==739 && band_tip(7400)==740);
+    m1_draw(pix,7399,'4',"COMFORT",LAYOUT_FULL,0);
+    m1_draw(fresh,7400,'4',"COMFORT",LAYOUT_FULL,0);
+    assert(pix[24*M1_W+162]==RED && fresh[24*M1_W+162]==WHITE);
     assert(m1_stage(3999)==0 && m1_stage(4000)==1 && m1_stage(4999)==1 && m1_stage(5000)==2 &&
            m1_stage(5999)==2 && m1_stage(6000)==3 && m1_stage(6799)==3 && m1_stage(6800)==4);
-    sample("out/mini.raw",0,'P',3,1,0);
-    sample("out/mini.raw",0,'P',3,1,0);
-    sample("out/idle.raw",780,'N',0,0,0);
+    sample("out/mini.raw",0,'P',3,1,0,0);
+    sample("out/mini.raw",0,'P',3,1,0,0);
+    sample("out/idle.raw",780,'N',0,0,0,0);
     for (int y=45;y<M1_H;++y) for (int x=64;x<M1_W;++x) assert(!(pix[y*M1_W+x]&0xffffff));
-    sample("out/full.raw",5250,'4',1,0,0);
-    sample("out/night.raw",6250,'3',2,0,1);
-    sample("out/park.raw",830,'P',3,0,0);
-    sample("out/eco.raw",1600,'D',5,0,0);
-    sample("out/shift.raw",6900,'4',1,0,0);
-    for (int m=0;m<COUNT_OF(modes);++m) for (int dark=0;dark<2;++dark)
-        for (int layout=0;layout<3;++layout) {
-            char path[64];
-            snprintf(path,sizeof path,"out/palette-%d-%d-%d.raw",m,dark,layout);
-            sample(path,3200,'4',m,layout,dark);
+    sample("out/full.raw",5250,'4',1,0,0,0);
+    sample("out/night.raw",6250,'3',2,0,1,0);
+    sample("out/park.raw",830,'P',3,0,0,0);
+    sample("out/eco.raw",1600,'D',5,0,0,0);
+    sample("out/shift.raw",6900,'4',1,0,0,0);
+    const char *const scene[]={"standard","parking","shift"};
+    const int sample_rpm[]={3200,800,6600};
+    for(int s=0;s<3;s++) for(int m=0;m<COUNT_OF(modes);m++) for(int dark=0;dark<2;dark++)
+        for(int layout=0;layout<3;layout++) {
+            char path[80];
+            for(int label=0;label<=(layout!=LAYOUT_DIGITAL);label++) {
+                snprintf(path,sizeof path,"out/%s-%d-%d-%d-%d.raw",scene[s],m,dark,layout,label);
+                sample(path,sample_rpm[s],"4P2"[s],m,layout,dark,label);
+            }
         }
-    for (int dark=0;dark<2;++dark) {
-        char path[64];
-        snprintf(path,sizeof path,"out/parking-%d.raw",dark);
-        sample(path,800,'P',3,2,dark);
-        snprintf(path,sizeof path,"out/shift-%d.raw",dark);
-        sample(path,6600,'2',1,2,dark);
-    }
     for (const char *g="PNRD123456789-";*g;++g) for (int night=0;night<2;night++) {
         for (int m=0;m<COUNT_OF(modes);m++) {
             m1_draw(fresh,0,*g,modes[m],1,night);
@@ -163,7 +187,7 @@ int main(void) {
             for (int rpm=300;rpm<=8000;rpm+=700) {
                 m1_draw(pix,rpm,*g,modes[m],0,night);
                 check();
-                for (int y=44;y<96;++y) for(int x=32;x<M1_W;++x)
+                for (int y=44;y<96;++y) for(int x=35;x<M1_W;++x)
                     assert(pix[y*M1_W+x]==fresh[y*M1_W+x]);
                 if (*g=='P'||*g=='N'||*g=='R'||*g=='-')
                     for(int i=0;i<12*M1_W;++i) assert(pix[i]==BLACK);
